@@ -1,0 +1,134 @@
+name: "Bug Report / 問題回報"
+description: "Report a reproducible bug in Douyin Passive Media Helper. / 回報可重現的異常、攔截失敗、簽名 CDN 問題、Motion Photo 或解析錯誤。"
+title: "[Bug]: "
+labels: ["bug"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! / 感謝回報問題！
+
+        **Before submitting / 提交前請先確認：**
+        - Check whether this issue has already been reported. / 先搜尋現有 Issues 避免重複回報。
+        - Read `README.md` and `CONTRIBUTING.md`. / 已閱讀說明文件與貢獻指南。
+        - **NEVER** paste Douyin cookies (`sessionid`, `sessionid_ss`, `ttwid`, `s_v_web_id`, `passport_csrf_token`, `odin_tt`, `UIFID_TEMP`, `msToken`), private URLs, signed CDN tokens, or saved `.html` captures. / **切勿**貼上任何抖音 Cookie、私人作品連結、完整簽名 CDN 網址或 `.html` 網頁存檔。
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "Pre-submission Checklist / 提交前確認"
+      options:
+        - label: "I have checked existing issues. / 我已搜尋確認沒有重複的 Issue。"
+          required: true
+        - label: "I have removed all sensitive information (cookies, private URLs, personal sec_uid/handles, signed tokens) from logs and screenshots. / 我已移除日誌與截圖中的所有敏感與隱私資訊。"
+          required: true
+        - label: "I am using the latest released version of the script. / 我已更新至最新發佈版本。"
+          required: true
+
+  - type: input
+    id: script-version
+    attributes:
+      label: "Script Version / 腳本版本"
+      placeholder: "e.g. 1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: browser
+    attributes:
+      label: "Browser / 瀏覽器"
+      options:
+        - "Firefox"
+        - "Chrome"
+        - "Microsoft Edge"
+        - "Brave / Vivaldi / Other Chromium"
+        - "Other"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: manager
+    attributes:
+      label: "Userscript Manager / 腳本管理器"
+      options:
+        - "Tampermonkey"
+        - "Violentmonkey"
+        - "Other"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: login-state
+    attributes:
+      label: "Douyin Login State / 抖音登入狀態"
+      options:
+        - "Logged in / 已登入"
+        - "Visitor / Logged out / 訪客或未登入"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: media-type
+    attributes:
+      label: "Affected Page or Media Type / 受影響頁面或媒體類型"
+      options:
+        - "Feed / Recommend / Follow / Search / 推薦、關注、朋友或搜尋頁"
+        - "Video Detail (/video/*) / 獨立影片詳情頁"
+        - "Modal Overlay (?modal_id=*) / 彈窗作品容器"
+        - "Note / Slides (/note/*, /slides/*) / 圖文作品頁"
+        - "Live Photo / Android Motion Photo / 實況圖或動態照片"
+        - "Author Profile (/user/*) / 作者主頁網格或懸停預覽"
+        - "Cover / Original Audio BGM / 作品封面或原聲"
+        - "Live Room / Ad Detection / 直播或廣告辨識"
+        - "Other"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: feature
+    attributes:
+      label: "Affected Feature / 受影響功能"
+      options:
+        - "Watermark-Free Video Direct Save (💾 另存影片) / 無浮水印影片直存"
+        - "Passive Hook / bdms Coexistence / NDJSON / 被動攔截與反偵測共存"
+        - "SSR Extraction (__pace_f / RENDER_DATA) / SSR 被動掃描"
+        - "Photos / Live Separate / Motion Photo Muxing / 圖文與實況圖封裝"
+        - "Large-File GM_download / Magic Bytes Validation / 大檔分流與檔頭校驗"
+        - "Background Photo Viewer (#dy_media_viewer=) / 同源背景開原圖"
+        - "Batch Save Status Bar / Selective Retry / 批次進度與失敗項目重試"
+        - "Manual API Lookup (⚠️ 查API) / 手動補查與熔斷保護"
+        - "Settings Drawer / Button Layout / Cross-Tab Sync / 設定抽屜與跨分頁同步"
+        - "Opt-In Auto-Highest-Quality / Right-Click Unlock / 自動最高畫質與右鍵解鎖"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: "Bug Description / 問題描述"
+      description: "Describe what happened and what you expected instead (e.g. HTTP status code, Magic Bytes error, or status bar message). / 請說明實際發生的狀況（例如 HTTP 狀態碼、Magic Bytes 驗證訊息或狀態列錯誤）與預期行為。"
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: "Steps to Reproduce / 重現步驟"
+      placeholder: |
+        1. Open a supported Douyin page (e.g. feed, /video/*, /note/*, or /user/* modal).
+        2. Wait for the floating panel to detect the aweme.
+        3. Click ...
+        4. Observe the problem.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Error Messages / Sanitized Logs / 錯誤訊息或去敏日誌（選填）"
+      description: "Optional. Remove cookies (sessionid/ttwid/s_v_web_id/passport_csrf_token/msToken), private URLs, personal usernames/sec_uid, and signed CDN query strings before submitting. / 選填。貼上前請務必移除 Cookie、私人網址、個人帳號名／sec_uid 與帶簽名的 CDN 查詢參數。"
+      render: text
+    validations:
+      required: false

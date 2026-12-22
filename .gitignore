@@ -1,0 +1,35 @@
+# Personal handoff & local notes
+HANDOFF.md
+Handoff*.md
+*Handoff*.md
+*.user.txt
+
+# Local exported records / cookies / downloads / SingleFile captures
+*records*.json
+cookies*.txt
+*.html
+*.htm
+*.mp4
+*.mov
+*.m4a
+*.mp3
+*.aac
+*.ogg
+*.wav
+*.flac
+*.webm
+*.mkv
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.gif
+*.heic
+*.avif
+*.log
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
