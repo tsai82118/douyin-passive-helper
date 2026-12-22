@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name               抖音 Douyin 最高畫質下載列（無浮水印影片・原圖・Live實況圖・原聲・已下載記憶）
 // @name:zh-CN         抖音 Douyin 最高画质下载栏（无水印视频・原图・Live实况图・原声・已下载记忆）
-// @name:en            Douyin Passive Media Helper (Watermark-Free HD Video, Lossless Photos, Live Photo, BGM & Local Memory)
+// @name:en            Douyin Passive Media Helper (Watermark-Free HD Video, Lossless Photos, LivePhoto, BGM & Memory)
 // @namespace          local.douyin.media
-// @version            1.0.0
+// @version            1.0.1
 // @author             tsai82118
 // @license            MIT
 // @homepageURL        https://github.com/tsai82118/douyin-passive-helper
@@ -537,14 +537,33 @@
   };
 
   const isExcludedResourceUrl = (raw) => {
-    const u = String(raw || '').toLowerCase();
-    if (!u) return true;
-    return (
-      u.includes('bytehwm.com') ||
-      u.includes('douyinstatic.com') ||
-      u.includes('p-pc-weboff.byteimg.com') ||
-      u.includes('/aweme-avatar/')
-    );
+    const s = String(raw || '').trim();
+    if (!s) return true;
+    try {
+      const parsed = new URL(s);
+      const host = parsed.hostname.toLowerCase();
+      const path = parsed.pathname.toLowerCase();
+      return (
+        host === 'bytehwm.com' || host.endsWith('.bytehwm.com') ||
+        host === 'douyinstatic.com' || host.endsWith('.douyinstatic.com') ||
+        host === 'p-pc-weboff.byteimg.com' || host.endsWith('.p-pc-weboff.byteimg.com') ||
+        path.includes('/aweme-avatar/')
+      );
+    } catch {
+      return true;
+    }
+  };
+
+  const isDouyinImageCdnUrl = (raw) => {
+    try {
+      const host = new URL(String(raw || '')).hostname.toLowerCase();
+      return (
+        host === 'douyinpic.com' || host.endsWith('.douyinpic.com') ||
+        host === 'byteimg.com' || host.endsWith('.byteimg.com')
+      );
+    } catch {
+      return false;
+    }
   };
 
   const isLiveStreamUrl = (raw) =>
@@ -1968,7 +1987,7 @@
           const nh = Number(img.naturalHeight) || 0;
           // 過濾小圖示與頭像
           if ((nw > 0 && nw < 200 && nh < 200) || (r.width > 0 && r.width < 120 && r.height < 120)) continue;
-          if (!/(?:douyinpic|byteimg)\.com/i.test(norm)) continue;
+          if (!isDouyinImageCdnUrl(norm)) continue;
           seenUrls.add(norm);
           out.domImages.push({
             slideIndex: out.domImages.length + 1,

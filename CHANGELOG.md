@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.1] - 2026-12-22
+### Fixed
+- 縮短 UserScript 標頭 `@name:en` 長度（由 102 字元調整為 95 字元），符合 GreasyFork `@name` 上限 100 字元的匯入規範。
+- 修復 CodeQL `js/incomplete-url-substring-sanitization`（CWE-20）靜態分析警示：將 `isExcludedResourceUrl`（排除 `bytehwm.com`、`douyinstatic.com`、`p-pc-weboff.byteimg.com` 與 `/aweme-avatar/`）及圖文 DOM 原圖 CDN 判斷（`isDouyinImageCdnUrl`）改以 `new URL()` 嚴格比對 `hostname`（精確網域或前導點子網域）與 `pathname`，取代原始網址子字串與正則比對。
+
 ## [1.0.0] - 2026-12-22
 ### Added
 - 初始公開發佈版本（純原創 Clean-room MIT 實作，對齊姊妹專案 [`tsai82118/bili-passive-helper`](https://github.com/tsai82118/bili-passive-helper) 與 [`tsai82118/wb-passive-helper`](https://github.com/tsai82118/wb-passive-helper) 之純被動架構與零外部依賴、100% Trusted Types 安全設計）。
