@@ -110,7 +110,7 @@ Nothing in this section excludes or limits liability that cannot lawfully be exc
 
 本專案原始碼採用純標準 MIT License，且為 Clean-room 原創實作，不包含其他 GPL 或閉源第三方開源專案之程式碼。
 
-MIT License 僅適用於本專案依法有權授權的程式碼及文件，不包含抖音（Douyin）、位元組跳動（ByteDance）或其他第三方所擁有的商標、圖片、影片、音訊、媒體資料及其他智慧財產權。
+MIT License 僅適用於本專案依法有權授權的程式碼及文件，不包含抖音（Douyin）、字節跳動（ByteDance）或其他第三方所擁有的商標、圖片、影片、音訊、媒體資料及其他智慧財產權。
 
 The source code of this project is distributed under the pure MIT License and is independently written clean-room without GPL or closed-source third-party vendored code.
 
