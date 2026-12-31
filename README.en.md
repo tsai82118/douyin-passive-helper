@@ -40,7 +40,7 @@ Active scope: `https://www.douyin.com/*` (automatically excludes `https://live.d
   - Scans SSR payloads passively via balanced-brace extraction on `pageWin.__pace_f`, plus `#RENDER_DATA`, `#__UNIVERSAL_DATA_FOR_REHYDRATION__`, and `#__NEXT_DATA__`.
   - Active-container DOM fallback (prioritizing visible `[data-e2e="feed-active-video"][data-e2e-vid]` inside `[data-e2e="modal-video-container"]`) with strict `idOK` validation, live-preview exclusion (`.LivePlayer_Preview`, `feed-live`, `__pre_create_player__`), true-live (`LIVE`) and ad (`AD`) detection, profile-grid idle auto-collapse (`DY ⬇`), hover preview, and modal auto-expand.
 - **Lossless Photos, Dual-Mode Live Photos, Covers & Original BGM**
-  - Collects static originals from `download_url_list` / `url_list`, preferring `~noop.jpeg` / `.jpeg` / `.jpg` / `.png` before `.webp` while keeping the entire signed fallback chain.
+  - Strictly separates `url_list` (default watermark-free priority, with same-asset `origin_cover` `~noop` lossless upgrade) from `download_url_list` (fallback only by default; opt-in `允許含浮水印` toggle in **`⚙️`** for ultra-tall image comparison), ranking clean `~noop` → clean non-resized `.jpeg`/`.jpg`/`.png` → clean `.heic`/`.avif`/`.webp` while keeping the entire signed fallback chain.
   - Two Live Photo save modes (configurable in **`⚙️`**):
     - **`分離保存 (圖+MP4)`** (default): Saves still image and `_pN_live.mp4` separately for maximum desktop/iOS/archival compatibility.
     - **`Android Motion Photo (.jpg)`**: Pure-frontend muxer that inserts a standard `APP1 (0xFF 0xE1)` XMP segment (with `GCamera:MotionPhoto="1"` and exact `Container:Directory` `Item:Length`) right after `SOI` (or JFIF `APP0`) and appends the MP4 bytes (non-JPEG stills are automatically converted via offscreen Canvas at quality 0.95).
@@ -59,7 +59,7 @@ Active scope: `https://www.douyin.com/*` (automatically excludes `https://live.d
   - Toggle via **`🎬 自動最高畫質:關` / `開`** or the menu; targets `.xgplayer-playclarity-setting`, skips VIP/login-gated tiers, defers when `document.hidden`, and yields immediately to manual user clicks.
 - **Embedded `⚙️` Settings Drawer, Cross-Tab Memory & Pure DOM API UI**
   - 100% pure DOM API (`document.createElement` + `textContent`, zero `innerHTML`, Trusted Types CSP safe), dark glassmorphic theme (`#fe2c55` / `#25f4ee`), draggable position memory, double-click reset, and **fullscreen auto-reparenting**.
-  - **`⚙️`** configures video quality preference, Live Photo mode, auto-collapse seconds (default `0s` disabled, custom `0`–`600`s), and visibility, within-row ordering (`↑`/`↓`), and cross-row moves (`↓二排`/`↑一排`) for all **14 action buttons** with self-healing storage.
+  - **`⚙️`** configures video quality preference, image watermark strategy, Live Photo mode, auto-collapse seconds (default `0s` disabled, custom `0`–`600`s), and visibility, within-row ordering (`↑`/`↓`), and cross-row moves (`↓二排`/`↑一排`) for all **14 action buttons** with self-healing storage.
   - Tracks up to `3,000` downloaded entries locally with **`GM_addValueChangeListener` cross-tab sync** and prototype-pollution-safe JSON export/merge-import.
 - **Optional Manual API Lookup (`⚠️ 查API`)**
   - Strictly manual; **never calls legacy `byted_acrawler.frontierSign` or bare `GM_xmlhttpRequest`**. Routes solely through `bdms`-wrapped `pageWin.fetch` (`credentials: 'include'`) with a **5-second cooldown, per-item dedupe, live-room skip, and immediate circuit breaker** on HTTP `401/403/429`, empty/non-JSON/captcha responses, or JSON risk signals.
@@ -142,6 +142,7 @@ This script has **no developer backend, no analytics, and no telemetry**. All pr
   - `dy_btn_layout_v1` (14-button visibility & cross-row order)
   - `dy_unlock_rightclick_v1` (right-click unlock, default `true`)
   - `dy_video_quality_pref_v1` (`h264` / `best` / `original`)
+  - `dy_image_watermark_pref_v1` (`clean` / `allow_watermarked`)
   - `dy_live_save_mode_v1` (`separate` / `motion_photo`)
   - `dy_auto_highest_quality_v1` (opt-in auto-highest-quality, default `false`)
   - `dy_video_auto_collapse_ms_v1` (auto-collapse timeout in ms, default `0`)

@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.2] - 2026-12-31
+### Added
+- **圖文原圖無浮水印優先與 `⚙️` 來源策略切換**：新增 `dy_image_watermark_pref_v1` 設定（支援跨分頁同步與還原預設），於設定抽屜新增「🖼️ 圖文浮水印策略」（`無浮水印優先(預設)`／`允許含浮水印`）；`📋 格式` 診斷報告同步標示每張圖 `[無浮水印]`／`[含浮水印]`、備援數與 `~tplv` 模板標籤。
+
+### Fixed
+- **徹底重構右鍵解鎖與 `/note/` 輪播透明遮罩穿透**：將解鎖狀態快取至記憶體，監聽提升至 `window` Capture 並改用 `stopImmediatePropagation()`（嚴禁 `preventDefault()`），以 `nodeType === 1` 避開 Firefox Xray `instanceof Element` 問題並僅對右鍵（`button === 2`）攔截不干擾左鍵播放／滑動；新增語意式輪播透明遮罩右鍵瞬時穿透（命中前景清晰 `<img>`／`<video>`、排除 `filter: blur(...)` 背景圖與播放器控制列）與 `contextmenu`／逾時多重還原。
+- **圖文原圖徹底鎖定無浮水印版本**：新增唯讀 `isWatermarkedImageUrl` 與模板分層排序，嚴格分離 `url_list` 與 `download_url_list`（確保預設模式下含浮水印 `.jpeg` 絕不超車無浮水印 `.webp`），並支援同 TOS 資源鍵封面 `~noop` 無損升級與快取合併防倒退。
+- **修復 React Flight (`__pace_f`) `"$undefined"`／空殼物件導致 `/note/` 誤判 LIVE**：新增 `isFlightEmpty`／`cleanStr`／`isTruthyFlag`／`isNonEmptyLiveObject`，逐欄合併 `author` 與 `authorInfo` 避免空殼 `{}` 漏讀作者資訊，嚴格判定 `isLiveRoom` 並對圖文／`/note/`／`/slides/` 強制排除直播狀態與解除快取黏死。
+- **修正 `/note/<id>` 焦點容器誤抓右側推薦欄 `#sliderVideo`**：新增 `resolveNoteDetailContainer()` 優先鎖定左側 `main[data-e2e="note-detail"]`／`[data-e2e="player-container"]`，並讓 DOM 原圖兜底限定輪播容器、排除 `.noteSideBarContainer` 與模糊背景圖且依資源鍵去重。
+
 ## [1.0.1] - 2026-12-22
 ### Fixed
 - 縮短 UserScript 標頭 `@name:en` 長度（由 102 字元調整為 95 字元），符合 GreasyFork `@name` 上限 100 字元的匯入規範。

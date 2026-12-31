@@ -50,5 +50,7 @@ Before reporting a task as complete or creating a commit, you MUST perform all c
 - **OpenCode (Meta Muse Ember 1.1)**:
   Co-authored-by: opencode-agent[bot] <219766164+opencode-agent[bot]@users.noreply.github.com>
   Co-authored-by: Meta Muse Ember 1.1 <noreply@meta.ai>
+- **DeepSeek V4.1 Flash 1214 (OpenCode)**:
+  Co-authored-by: DeepSeek V4.1 Flash 1214 <noreply@deepseek.com>
 - **OpenAI Codex (Local CLI / Connector)**:
   Co-authored-by: chatgpt-codex-connector[bot] <199175422+chatgpt-codex-connector[bot]@users.noreply.github.com>

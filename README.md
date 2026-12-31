@@ -40,7 +40,7 @@
   - 內建 `pageWin.__pace_f` 平衡括號物件提取與 `#RENDER_DATA`／`#__UNIVERSAL_DATA_FOR_REHYDRATION__`／`#__NEXT_DATA__` SSR 被動掃描。
   - active 焦點容器 DOM 兜底（彈窗內 `[data-e2e="feed-active-video"][data-e2e-vid]` 優先）：嚴格執行 `idOK` ID 一致性校驗，自動排除作者直播小窗（`.LivePlayer_Preview`、`feed-live`、`__pre_create_player__`），並精確判別真直播（`LIVE`）與廣告貼文（`AD`）；作者主頁網格閒置時自動收合為 `DY ⬇` 藥丸，懸停卡片可預覽資訊，點開彈窗自動展開。
 - **圖文原圖、Live 實況圖雙模式、封面與原聲 BGM**
-  - 靜態原圖從 `download_url_list`／`url_list` 收集，優先挑選 `~noop.jpeg`／`.jpeg`／`.jpg`／`.png` 再退 `.webp`，完整保留所有簽名備援鏈。
+  - 靜態原圖嚴格分離 `url_list`（預設鎖定無浮水印優先，同資源鍵 `origin_cover` 含 `~noop` 時自動無損升級）與 `download_url_list`（預設僅作最終備援，可於 **`⚙️`** 切換「允許含浮水印」供超長圖比對）；優先挑選無浮水印 `~noop`／無縮放 `.jpeg`・`.jpg`・`.png` 再退無浮水印 `.heic`・`.avif`・`.webp`，完整保留所有簽名備援鏈。
   - 實況圖支援兩種模式（可於 **`⚙️`** 切換）：
     - **`分離保存 (圖+MP4)`**（預設）：分別儲存原圖與 `_pN_live.mp4`，相容桌面／iOS／封存。
     - **`Android Motion Photo (.jpg)`**：純前端於 `SOI (0xFF 0xD8)` 後（若有 JFIF APP0 則置於其後）插入標準 `APP1 (0xFF 0xE1)` XMP 區段（含 `GCamera:MotionPhoto="1"` 與精確 `Container:Directory` `Item:Length`），並於尾端拼接 MP4 合成單檔動態照片（非 JPEG 原圖自動透過離屏 Canvas 轉存高品質 JPEG）。
@@ -59,7 +59,7 @@
   - 可透過 **`🎬 自動最高畫質:關`／`開`** 按鈕或選單切換；偵測 `.xgplayer-playclarity-setting` 選項，自動跳過 VIP／登入限定項目、背景分頁（`document.hidden`）延後，並於偵測到使用者手動點擊畫質選單時立即禮讓。
 - **內嵌式 `⚙️` 設定抽屜、跨分頁記憶與 100% 純 DOM API 介面**
   - 全程透過 `document.createElement` + `textContent` 建構（零 `innerHTML`／Trusted Types CSP 安全），深色毛玻璃搭配抖音紅 `#fe2c55`／青藍 `#25f4ee`，可拖放記憶位置、雙擊標題列復位、**全螢幕自動跟隨掛載**。
-  - 點擊 **`⚙️`** 可設定影片畫質偏好、實況圖儲存模式、播放自動收合秒數（預設 `0s` 停用，可自訂 `0`～`600` 秒）及全部 **14 顆動作按鈕**的顯示／隱藏、同排 `↑`／`↓` 排序與 `↓二排`／`↑一排` 跨排自由移動（具自癒校驗與雙重置機制）。
+  - 點擊 **`⚙️`** 可設定影片畫質偏好、圖文浮水印策略、實況圖儲存模式、播放自動收合秒數（預設 `0s` 停用，可自訂 `0`～`600` 秒）及全部 **14 顆動作按鈕**的顯示／隱藏、同排 `↑`／`↓` 排序與 `↓二排`／`↑一排` 跨排自由移動（具自癒校驗與雙重置機制）。
   - 內建上限 `3000` 筆的本機已下載紀錄，支援 **`GM_addValueChangeListener` 跨分頁即時同步**與防原型污染（過濾 `__proto__`／`constructor`／`prototype`）JSON 匯出／合併匯入。
 - **可選進階按鈕（`⚠️ 查API`）**
   - 100% 僅在使用者手動點擊時觸發，**絕不使用舊版 `byted_acrawler.frontierSign` 或裸打 `GM_xmlhttpRequest`**，一律透過被 `bdms` 包裝後的 `pageWin.fetch`（`credentials: 'include'`）請求；具備 **5 秒冷卻＋單篇去重＋直播間跳過＋遇 HTTP `401/403/429`／空回應／非 JSON／驗證碼頁面或 JSON 風控訊號立即熔斷**。
@@ -142,6 +142,7 @@ const MAX_VIDEO_AUTO_COLLAPSE_SEC = 600;        // 自動收合自訂秒數上�
   - `dy_btn_layout_v1`（14 顆動作按鈕顯示與跨排佈局）
   - `dy_unlock_rightclick_v1`（右鍵解鎖開關，預設 `true`）
   - `dy_video_quality_pref_v1`（畫質偏好：`h264`／`best`／`original`）
+  - `dy_image_watermark_pref_v1`（圖文浮水印策略：`clean`／`allow_watermarked`）
   - `dy_live_save_mode_v1`（實況圖模式：`separate`／`motion_photo`）
   - `dy_auto_highest_quality_v1`（自動最高畫質，預設 `false`）
   - `dy_video_auto_collapse_ms_v1`（自動收合毫秒數，預設 `0`）

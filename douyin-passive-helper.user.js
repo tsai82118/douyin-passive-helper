@@ -3,7 +3,7 @@
 // @name:zh-CN         抖音 Douyin 最高画质下载栏（无水印视频・原图・Live实况图・原声・已下载记忆）
 // @name:en            Douyin Passive Media Helper (Watermark-Free HD Video, Lossless Photos, LivePhoto, BGM & Memory)
 // @namespace          local.douyin.media
-// @version            1.0.1
+// @version            1.0.2
 // @author             tsai82118
 // @license            MIT
 // @homepageURL        https://github.com/tsai82118/douyin-passive-helper
@@ -86,6 +86,7 @@
   const BTN_LAYOUT_STORE_KEY = 'dy_btn_layout_v1';
   const UNLOCK_RC_KEY = 'dy_unlock_rightclick_v1';
   const VIDEO_QUALITY_PREF_KEY = 'dy_video_quality_pref_v1';     // 'h264' | 'best' | 'original'
+  const IMAGE_WATERMARK_PREF_KEY = 'dy_image_watermark_pref_v1'; // 'clean' | 'allow_watermarked'
   const LIVE_SAVE_MODE_KEY = 'dy_live_save_mode_v1';             // 'separate' | 'motion_photo'
   const AUTO_HIGHEST_QUALITY_KEY = 'dy_auto_highest_quality_v1'; // boolean (預設 false)
   const VIDEO_AUTO_COLLAPSE_KEY = 'dy_video_auto_collapse_ms_v1';
@@ -129,6 +130,23 @@
   const pad2 = (n) => String(n).padStart(2, '0');
   const isSafeObjKey = (k) => typeof k === 'string' && k.length > 0 && !FORBIDDEN_RECORD_KEYS.has(k);
   const isValidAwemeId = (id) => /^\d{10,25}$/.test(String(id || '').trim());
+
+  const isFlightEmpty = (v) =>
+    v === undefined || v === null || v === '' || v === '$undefined' || v === '$NaN' || v === '$null';
+  const cleanStr = (v) => (isFlightEmpty(v) ? '' : String(v).trim());
+  const isTruthyFlag = (v) => {
+    if (isFlightEmpty(v) || v === false || v === 0) return false;
+    if (typeof v === 'string') {
+      const s = v.trim().toLowerCase();
+      if (!s || s === '0' || s === 'false' || s === 'null' || s === 'undefined' || s === '{}' || s === '[]') return false;
+      return true;
+    }
+    if (typeof v === 'object') {
+      if (Array.isArray(v)) return v.length > 0;
+      return Object.keys(v).some((k) => !isFlightEmpty(v[k]));
+    }
+    return Boolean(v);
+  };
 
   const unwrapXray = (obj) => {
     try { return (obj && obj.wrappedJSObject) || obj; } catch { return obj; }
@@ -235,11 +253,16 @@
   };
 
   // ====== 偏好設定存取 ======
+  let unlockRightClickEnabled = true;
   const getUnlockRightClick = () => {
     try { return Boolean(GM_getValue(UNLOCK_RC_KEY, true)); } catch { return true; }
   };
+  unlockRightClickEnabled = getUnlockRightClick();
   const setUnlockRightClick = (enabled) => {
-    try { GM_setValue(UNLOCK_RC_KEY, Boolean(enabled)); } catch {}
+    const val = Boolean(enabled);
+    unlockRightClickEnabled = val;
+    try { GM_setValue(UNLOCK_RC_KEY, val); } catch {}
+    return val;
   };
 
   const VALID_QUALITY_PREFS = new Set(['h264', 'best', 'original']);
@@ -252,6 +275,19 @@
   const setVideoQualityPref = (pref) => {
     const clean = VALID_QUALITY_PREFS.has(pref) ? pref : 'h264';
     try { GM_setValue(VIDEO_QUALITY_PREF_KEY, clean); } catch {}
+    return clean;
+  };
+
+  const VALID_IMAGE_WATERMARK_PREFS = new Set(['clean', 'allow_watermarked']);
+  const getImageWatermarkPref = () => {
+    try {
+      const v = String(GM_getValue(IMAGE_WATERMARK_PREF_KEY, 'clean') || 'clean');
+      return VALID_IMAGE_WATERMARK_PREFS.has(v) ? v : 'clean';
+    } catch { return 'clean'; }
+  };
+  const setImageWatermarkPref = (pref) => {
+    const clean = VALID_IMAGE_WATERMARK_PREFS.has(pref) ? pref : 'clean';
+    try { GM_setValue(IMAGE_WATERMARK_PREF_KEY, clean); } catch {}
     return clean;
   };
 
@@ -293,22 +329,262 @@
     return cleanMs;
   };
 
-  // ====== 右鍵與拖曳保護解鎖 ======
+  // ====== 共用 DOM 排除與可見性工具（跨 Firefox Xray 邊界安全，不使用 instanceof Element）======
+  const EXCLUDED_VIDEO_ANCESTOR_SEL = '.LivePlayer_Preview, #slider-card[data-e2e="feed-live"], body > .__pre_create_player__';
+
+  const isElementVisible = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const st = getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+    return true;
+  };
+
+  const isBlurredBgImg = (img) => {
+    if (!img || img.nodeType !== 1) return false;
+    try {
+      const st = getComputedStyle(img);
+      return /blur\(/i.test(st.filter || '') || /blur\(/i.test(st.webkitFilter || '');
+    } catch {
+      return false;
+    }
+  };
+
+  // ====== 右鍵與拖曳保護解鎖（window capture + 輪播透明遮罩右鍵瞬時穿透）======
   const installRightClickUnlock = () => {
-    const onUnlock = (e) => {
-      if (!getUnlockRightClick()) return;
-      const t = e.target;
-      if (!t || !(t instanceof Element)) return;
-      if (
-        t.tagName === 'IMG' ||
-        t.tagName === 'VIDEO' ||
-        t.closest('.xgplayer, xg-video-container, [data-e2e="feed-active-video"], [data-e2e="modal-video-container"]')
-      ) {
-        e.stopPropagation();
+    const MEDIA_UNLOCK_SCOPE_SEL =
+      '.xgplayer, .douyin-player, xg-video-container, .focusPanel, .dySwiperSlide, [data-e2e="player-container"], [data-e2e="note-detail"], [data-e2e="feed-active-video"], [data-e2e="modal-video-container"]';
+    const PASS_THROUGH_SCOPE_SEL =
+      '.dySwiperSlide, .focusPanel, [data-e2e="player-container"], .xgplayer, .douyin-player';
+    const PASS_THROUGH_EXCLUDE_SEL =
+      'xg-controls, .douyin-player-controls, [data-e2e="video-player-digg"], [data-e2e="feed-comment-icon"], [data-e2e="video-player-collect"], [data-e2e="video-player-share"], [data-e2e="video-play-more"], [role="slider"], [role="progressbar"], a[href], .swiper-button-prev, .swiper-button-next, .xgplayer-icon, .xgplayer-slider';
+
+    const getEventElement = (t) => (t && t.nodeType === 1 ? t : t?.parentElement || null);
+
+    const isFormOrEditableEl = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return true;
+      return Boolean(el.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])'));
+    };
+
+    const isInMediaUnlockScope = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.closest?.(`#${PANEL_ROOT_ID}`) || isFormOrEditableEl(el)) return false;
+      const tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'IMG' || tag === 'VIDEO') return true;
+      return Boolean(el.closest?.(MEDIA_UNLOCK_SCOPE_SEL));
+    };
+
+    const isTransparentOverlayEl = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'IMG' || tag === 'VIDEO') return false;
+      if (el.closest?.(`#${PANEL_ROOT_ID}`) || el.closest?.(PASS_THROUGH_EXCLUDE_SEL)) return false;
+      if ((el.textContent || '').trim()) return false;
+      const svgs = el.querySelectorAll?.('svg') || [];
+      for (const svg of svgs) {
+        if (isElementVisible(svg)) return false;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 80 || rect.height < 80) return false;
+      if (tag === 'BUTTON' && el.parentElement?.classList?.contains('dySwiperSlide')) return true;
+      try {
+        const st = getComputedStyle(el);
+        const bg = String(st.backgroundColor || '').trim().toLowerCase();
+        const bgImg = String(st.backgroundImage || '').trim().toLowerCase();
+        const isTransparentBg = bg === '' || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)';
+        return isTransparentBg && (bgImg === '' || bgImg === 'none');
+      } catch {
+        return false;
       }
     };
-    document.addEventListener('contextmenu', onUnlock, true);
-    document.addEventListener('dragstart', onUnlock, true);
+
+    const pointInRect = (r, x, y) =>
+      r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+
+    const findForegroundMediaAtPoint = (mediaHost, clientX, clientY) => {
+      if (!mediaHost || mediaHost.nodeType !== 1) return null;
+      let bestImg = null;
+      let bestImgArea = 0;
+      const imgs = mediaHost.querySelectorAll?.('img') || [];
+      for (const img of imgs) {
+        if (img.closest?.(`a[data-e2e="video-avatar"], [data-e2e="video-avatar"], ${EXCLUDED_VIDEO_ANCESTOR_SEL}, #${PANEL_ROOT_ID}`)) continue;
+        if (!isElementVisible(img) || isBlurredBgImg(img)) continue;
+        const r = img.getBoundingClientRect();
+        const nw = Number(img.naturalWidth) || 0;
+        const nh = Number(img.naturalHeight) || 0;
+        if ((nw > 0 && nw < 120 && nh < 120) || (r.width < 80 && r.height < 80)) continue;
+        if (!pointInRect(r, clientX, clientY)) continue;
+        const area = r.width * r.height;
+        if (area > bestImgArea) {
+          bestImgArea = area;
+          bestImg = img;
+        }
+      }
+      if (bestImg) return bestImg;
+
+      let bestVideo = null;
+      let bestVideoScore = -1;
+      const videos = mediaHost.querySelectorAll?.('video') || [];
+      for (const v of videos) {
+        if (v.closest?.(`${EXCLUDED_VIDEO_ANCESTOR_SEL}, #${PANEL_ROOT_ID}`)) continue;
+        if (!isElementVisible(v)) continue;
+        const r = v.getBoundingClientRect();
+        if (!pointInRect(r, clientX, clientY)) continue;
+        const score = r.width * r.height + (!v.paused && !v.ended ? 500000 : 0);
+        if (score > bestVideoScore) {
+          bestVideoScore = score;
+          bestVideo = v;
+        }
+      }
+      return bestVideo;
+    };
+
+    const passThroughState = {
+      active: false,
+      fgMedia: null,
+      saved: new Map(),
+      timer: null,
+    };
+
+    const recordAndSetPointerEvents = (el, val) => {
+      if (!el || !el.style) return;
+      if (!passThroughState.saved.has(el)) {
+        passThroughState.saved.set(el, {
+          val: el.style.getPropertyValue('pointer-events'),
+          prio: el.style.getPropertyPriority('pointer-events'),
+        });
+      }
+      el.style.setProperty('pointer-events', val, 'important');
+    };
+
+    const restorePassThrough = () => {
+      if (passThroughState.timer) {
+        clearTimeout(passThroughState.timer);
+        passThroughState.timer = null;
+      }
+      if (!passThroughState.saved.size) {
+        passThroughState.active = false;
+        passThroughState.fgMedia = null;
+        return;
+      }
+      for (const [el, prev] of passThroughState.saved.entries()) {
+        try {
+          if (prev.val) el.style.setProperty('pointer-events', prev.val, prev.prio || '');
+          else el.style.removeProperty('pointer-events');
+        } catch {}
+      }
+      passThroughState.saved.clear();
+      passThroughState.active = false;
+      passThroughState.fgMedia = null;
+    };
+
+    const applyRightClickPassThrough = (targetEl, clientX, clientY) => {
+      if (!unlockRightClickEnabled || !targetEl || targetEl.nodeType !== 1) return;
+      const tag = String(targetEl.tagName || '').toUpperCase();
+      if (tag === 'IMG' || tag === 'VIDEO') return;
+      if (!targetEl.closest?.(PASS_THROUGH_SCOPE_SEL) || targetEl.closest?.(PASS_THROUGH_EXCLUDE_SEL)) return;
+      if (!isTransparentOverlayEl(targetEl)) return;
+
+      const mediaHost = targetEl.closest?.('.dySwiperSlide') || targetEl.closest?.(PASS_THROUGH_SCOPE_SEL);
+      const fgMedia = findForegroundMediaAtPoint(mediaHost, clientX, clientY);
+      if (!fgMedia) return;
+
+      if (passThroughState.active && passThroughState.fgMedia && passThroughState.fgMedia !== fgMedia) {
+        restorePassThrough();
+      }
+      passThroughState.active = true;
+      passThroughState.fgMedia = fgMedia;
+
+      recordAndSetPointerEvents(targetEl, 'none');
+      recordAndSetPointerEvents(fgMedia, 'auto');
+      void fgMedia.offsetWidth;
+
+      // 若有多層透明遮罩重疊，最多穿透 3 層確保 Hit-Test 直接命中前景媒體
+      for (let depth = 0; depth < 3; depth++) {
+        let hit = null;
+        try {
+          hit = getEventElement(document.elementFromPoint(clientX, clientY));
+        } catch {
+          break;
+        }
+        const hitTag = String(hit?.tagName || '').toUpperCase();
+        if (
+          hit &&
+          hit !== fgMedia &&
+          hitTag !== 'IMG' &&
+          hitTag !== 'VIDEO' &&
+          mediaHost.contains(hit) &&
+          isTransparentOverlayEl(hit)
+        ) {
+          recordAndSetPointerEvents(hit, 'none');
+          void fgMedia.offsetWidth;
+        } else {
+          break;
+        }
+      }
+
+      if (passThroughState.timer) clearTimeout(passThroughState.timer);
+      passThroughState.timer = setTimeout(restorePassThrough, 1200);
+    };
+
+    const clearInlineContextMenu = (el) => {
+      try { if (typeof window.oncontextmenu === 'function') window.oncontextmenu = null; } catch {}
+      try { if (typeof document.oncontextmenu === 'function') document.oncontextmenu = null; } catch {}
+      try {
+        if (el && !el.closest?.(`#${PANEL_ROOT_ID}`) && typeof el.oncontextmenu === 'function') {
+          el.oncontextmenu = null;
+        }
+      } catch {}
+    };
+
+    const onContextOrDrag = (e) => {
+      if (!unlockRightClickEnabled) return;
+      const el = getEventElement(e.target);
+      if (isInMediaUnlockScope(el)) {
+        if (e.type === 'contextmenu') {
+          clearInlineContextMenu(el);
+          if (passThroughState.active) setTimeout(restorePassThrough, 0);
+        }
+        e.stopImmediatePropagation(); // 嚴禁 preventDefault()
+      } else if (e.type === 'contextmenu' && passThroughState.active) {
+        setTimeout(restorePassThrough, 0);
+      }
+    };
+
+    const onRightPointerOrMouseDown = (e) => {
+      if (e.button !== 2) {
+        if (passThroughState.active) restorePassThrough();
+        return;
+      }
+      if (!unlockRightClickEnabled) return;
+      const el = getEventElement(e.target);
+      if (isInMediaUnlockScope(el)) {
+        applyRightClickPassThrough(el, e.clientX, e.clientY);
+        e.stopImmediatePropagation();
+      }
+    };
+
+    const onRightPointerOrMouseUp = (e) => {
+      if (!unlockRightClickEnabled || e.button !== 2) return;
+      const el = getEventElement(e.target);
+      if (isInMediaUnlockScope(el)) e.stopImmediatePropagation();
+    };
+
+    window.addEventListener('contextmenu', onContextOrDrag, { capture: true });
+    window.addEventListener('dragstart', onContextOrDrag, { capture: true });
+    window.addEventListener('pointerdown', onRightPointerOrMouseDown, { capture: true });
+    window.addEventListener('mousedown', onRightPointerOrMouseDown, { capture: true });
+    window.addEventListener('pointerup', onRightPointerOrMouseUp, { capture: true });
+    window.addEventListener('mouseup', onRightPointerOrMouseUp, { capture: true });
+    window.addEventListener('auxclick', onRightPointerOrMouseUp, { capture: true });
+    window.addEventListener('pointercancel', restorePassThrough, { capture: true });
+    window.addEventListener('blur', restorePassThrough);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) restorePassThrough();
+    });
   };
   if (!IS_BG_VIEWER_TAB) installRightClickUnlock();
 
@@ -598,22 +874,124 @@
       .map((x) => x.u);
   };
 
-  // 圖片候選排序：優先 ~noop.jpeg / .jpeg / .jpg / .png，其次退 .webp，全部保留作備援鏈
-  const getImageUrlFormatPriority = (url) => {
+  // 圖片浮水印與模板解析度層級識別（唯讀判斷，絕不改寫簽名 URL）
+  const getTplvSegment = (pathLower) => {
+    const idx = pathLower.indexOf('~tplv-');
+    return idx >= 0 ? pathLower.slice(idx) : '';
+  };
+
+  const isWatermarkedImageUrl = (url) => {
     try {
-      const path = new URL(url).pathname.toLowerCase();
-      if (path.includes('~noop.jpeg') || path.includes('~noop.jpg')) return 0;
-      if (/\.(?:jpe?g|png)(?:$|[~?])/i.test(path) || path.endsWith('.jpeg') || path.endsWith('.jpg') || path.endsWith('.png')) return 1;
-      if (path.includes('~noop.png')) return 1;
-      if (path.includes('.heic') || path.includes('.avif')) return 2;
-      if (path.includes('.webp')) return 3;
-      return 2;
+      const path = new URL(String(url || '')).pathname.toLowerCase();
+      const tplv = getTplvSegment(path);
+      return Boolean(tplv && /(?:water|watermark)/i.test(tplv));
     } catch {
-      return 2;
+      return false;
     }
   };
 
-  const sortImageCandidateUrls = (urls) => {
+  const isNoopImageUrl = (url) => {
+    try {
+      const path = new URL(String(url || '')).pathname.toLowerCase();
+      return path.includes('~noop.') || path.includes('~tplv-noop.');
+    } catch {
+      return false;
+    }
+  };
+
+  const isResizedTemplateImageUrl = (pathLower) => {
+    const tplv = getTplvSegment(pathLower);
+    if (!tplv) return false;
+    return (
+      /images-v2:\d+:\d+/i.test(tplv) ||
+      /(?:^|[-:])(?:resize|crop|shrink|thumb|cs|center)/i.test(tplv) ||
+      /:\d{3,4}:\d{3,4}(?:[:.]|$)/.test(tplv)
+    );
+  };
+
+  const extractImageResourceKey = (url) => {
+    try {
+      const path = new URL(String(url || '')).pathname;
+      const beforeTilde = path.split('~')[0];
+      const cleaned = beforeTilde.replace(/^\/+/, '').replace(/^obj\//i, '').replace(/\/+$/, '');
+      return cleaned.length >= 16 ? cleaned.toLowerCase() : '';
+    } catch {
+      return '';
+    }
+  };
+
+  const getImageFormatGroup = (pathLower) => {
+    if (/\.(?:jpe?g|png)(?:$|[~?])/i.test(pathLower) || pathLower.endsWith('.jpeg') || pathLower.endsWith('.jpg') || pathLower.endsWith('.png')) {
+      return 'raster';
+    }
+    if (pathLower.includes('.heic') || pathLower.includes('.avif')) return 'modern';
+    if (pathLower.includes('.webp')) return 'webp';
+    return 'other';
+  };
+
+  // 圖片候選分層排序（預設 'clean' 模式：無浮水印永遠優先於 download_url_list／含浮水印 URL）
+  const getImageUrlFormatPriority = (url, { isWatermarked = false, isDownloadOnly = false, pref = 'clean' } = {}) => {
+    try {
+      const path = new URL(url).pathname.toLowerCase();
+      const fmt = getImageFormatGroup(path);
+      const isNoop = path.includes('~noop.') || path.includes('~tplv-noop.');
+      const isResized = !isNoop && isResizedTemplateImageUrl(path);
+      const wm = Boolean(isWatermarked || isWatermarkedImageUrl(url));
+      const dlOnly = Boolean(isDownloadOnly && !wm);
+
+      if (pref !== 'allow_watermarked') {
+        if (wm) {
+          if (fmt === 'raster') return 90;
+          if (fmt === 'modern') return 91;
+          if (fmt === 'webp') return 92;
+          return 93;
+        }
+        if (dlOnly) {
+          if (fmt === 'raster') return 85;
+          if (fmt === 'modern') return 86;
+          if (fmt === 'webp') return 87;
+          return 88;
+        }
+        if (isNoop) {
+          if (path.includes('~noop.jpeg') || path.includes('~noop.jpg')) return 0;
+          if (path.includes('~noop.png')) return 1;
+          return 2;
+        }
+        if (!isResized) {
+          if (fmt === 'raster') return 10;
+          if (fmt === 'modern') return 20;
+          if (fmt === 'webp') return 21;
+          return 22;
+        }
+        if (fmt === 'raster') return 30;
+        if (fmt === 'modern') return 31;
+        if (fmt === 'webp') return 32;
+        return 33;
+      }
+
+      // 'allow_watermarked' 模式：仍讓無浮水印 ~noop 優先於含浮水印同格式圖
+      const pen = wm || dlOnly ? 1 : 0;
+      if (isNoop && !pen) {
+        if (path.includes('~noop.jpeg') || path.includes('~noop.jpg')) return 0;
+        if (path.includes('~noop.png')) return 1;
+        return 2;
+      }
+      if (!isResized) {
+        if (fmt === 'raster') return 10 + pen;
+        if (fmt === 'modern') return 20 + pen;
+        if (fmt === 'webp') return 22 + pen;
+        return 24 + pen;
+      }
+      if (fmt === 'raster') return 30 + pen;
+      if (fmt === 'modern') return 32 + pen;
+      if (fmt === 'webp') return 34 + pen;
+      return 40 + pen;
+    } catch {
+      return 50;
+    }
+  };
+
+  const sortImageCandidateUrls = (urls, { watermarkedSet = null, downloadOnlySet = null, pref = getImageWatermarkPref() } = {}) => {
     const seen = new Set();
     const clean = [];
     for (const raw of urls || []) {
@@ -623,9 +1001,92 @@
       clean.push(u);
     }
     return clean
-      .map((u, idx) => ({ u, idx, prio: getImageUrlFormatPriority(u) }))
+      .map((u, idx) => ({
+        u,
+        idx,
+        prio: getImageUrlFormatPriority(u, {
+          isWatermarked: Boolean(watermarkedSet?.has(u)),
+          isDownloadOnly: Boolean(downloadOnlySet?.has(u)),
+          pref,
+        }),
+      }))
       .sort((a, b) => a.prio - b.prio || a.idx - b.idx)
       .map((x) => x.u);
+  };
+
+  const resolveImageUrlsForPref = (rawCleanUrls, rawWatermarkedUrls, pref = getImageWatermarkPref()) => {
+    const cleanList = [];
+    const cleanSet = new Set();
+    const wmList = [];
+    const wmSet = new Set();
+    const explicitWmSet = new Set();
+    const downloadOnlySet = new Set();
+
+    const pushClean = (raw) => {
+      const u = normalizeSignedUrl(raw);
+      if (!u || isExcludedResourceUrl(u)) return;
+      if (isWatermarkedImageUrl(u)) {
+        explicitWmSet.add(u);
+        if (!wmSet.has(u)) { wmSet.add(u); wmList.push(u); }
+        return;
+      }
+      if (!cleanSet.has(u)) { cleanSet.add(u); cleanList.push(u); }
+    };
+    const pushWm = (raw) => {
+      const u = normalizeSignedUrl(raw);
+      if (!u || isExcludedResourceUrl(u)) return;
+      if (isWatermarkedImageUrl(u)) {
+        explicitWmSet.add(u);
+        if (!wmSet.has(u)) { wmSet.add(u); wmList.push(u); }
+      } else if (!cleanSet.has(u)) {
+        downloadOnlySet.add(u);
+        if (!wmSet.has(u)) { wmSet.add(u); wmList.push(u); }
+      }
+    };
+
+    for (const u of rawCleanUrls || []) pushClean(u);
+    for (const u of rawWatermarkedUrls || []) pushWm(u);
+
+    const sortedClean = sortImageCandidateUrls(cleanList, { pref });
+    const sortedWm = sortImageCandidateUrls(
+      wmList.filter((u) => !cleanSet.has(u)),
+      { watermarkedSet: explicitWmSet, downloadOnlySet, pref }
+    );
+    const fallbackUrls =
+      pref === 'allow_watermarked'
+        ? sortImageCandidateUrls([...sortedClean, ...sortedWm], { watermarkedSet: explicitWmSet, downloadOnlySet, pref })
+        : [...sortedClean, ...sortedWm];
+    const url = fallbackUrls[0] || '';
+    const isWatermarked = Boolean(url && (isWatermarkedImageUrl(url) || (!cleanSet.has(url) && wmSet.has(url))));
+    return {
+      url,
+      fallbackUrls,
+      ext: guessImageExtFromUrl(url),
+      isWatermarked,
+      cleanUrls: sortedClean,
+      watermarkedUrls: sortedWm,
+    };
+  };
+
+  const resolveImageEntryForPref = (img, pref = getImageWatermarkPref()) => {
+    if (!img) return null;
+    const rawClean = Array.isArray(img.cleanUrls) ? img.cleanUrls : [];
+    const rawWm = Array.isArray(img.watermarkedUrls) ? img.watermarkedUrls : [];
+    const fallback = Array.isArray(img.fallbackUrls) ? img.fallbackUrls : img.url ? [img.url] : [];
+    const resolved =
+      rawClean.length || rawWm.length
+        ? resolveImageUrlsForPref(rawClean, rawWm, pref)
+        : resolveImageUrlsForPref(fallback, [], pref);
+    if (!resolved.url) return img;
+    return {
+      ...img,
+      url: resolved.url,
+      fallbackUrls: resolved.fallbackUrls,
+      ext: resolved.ext,
+      isWatermarked: resolved.isWatermarked,
+      cleanUrls: resolved.cleanUrls,
+      watermarkedUrls: resolved.watermarkedUrls,
+    };
   };
 
   const guessImageExtFromUrl = (url) => {
@@ -722,7 +1183,7 @@
     return brCount * 1000 + maxShortSide + (hasImages ? 500 : 0) + (hasLive ? 300 : 0);
   };
 
-  const extractUrlListFromAddr = (addr) => {
+  const extractUrlListFromAddr = (addr, { includeDownload = true } = {}) => {
     if (!addr) return [];
     if (typeof addr === 'string') return [addr];
     if (Array.isArray(addr)) return addr.filter((x) => typeof x === 'string');
@@ -730,11 +1191,12 @@
       const lists = [
         addr.url_list,
         addr.urlList,
-        addr.download_url_list,
-        addr.downloadUrlList,
         addr.play_url?.url_list,
         addr.playUrl?.urlList,
       ];
+      if (includeDownload) {
+        lists.push(addr.download_url_list, addr.downloadUrlList);
+      }
       const out = [];
       for (const l of lists) {
         if (Array.isArray(l)) {
@@ -744,6 +1206,29 @@
       return out;
     }
     return [];
+  };
+
+  const isNonEmptyLiveObject = (val) => {
+    if (isFlightEmpty(val)) return false;
+    let obj = val;
+    if (typeof obj === 'string') {
+      const t = obj.trim();
+      if (!t || (!t.startsWith('{') && !t.startsWith('['))) return false;
+      try { obj = JSON.parse(t); } catch { return false; }
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    const keys = Object.keys(obj);
+    if (!keys.length) return false;
+    const hasLiveKey = [
+      obj.rawdata, obj.raw_data, obj.room_id, obj.roomId, obj.room_id_str,
+      obj.stream_url, obj.streamUrl, obj.web_rid, obj.webRid,
+    ].some((v) => !isFlightEmpty(v) && v !== 0 && v !== '0');
+    if (hasLiveKey) return true;
+    const owner = obj.owner;
+    if (owner && typeof owner === 'object' && !Array.isArray(owner)) {
+      return [owner.uid, owner.id, owner.sec_uid, owner.secUid, owner.nickname].some((v) => !isFlightEmpty(v));
+    }
+    return false;
   };
 
   const sortBitRateList = (list) => {
@@ -758,14 +1243,18 @@
   const parseRawAwemeObject = (raw, source = 'API') => {
     if (!raw || typeof raw !== 'object') return null;
     const idVal = raw.aweme_id ?? raw.awemeId;
-    const awemeId = String(idVal || '').trim();
+    const awemeId = cleanStr(idVal);
     if (!isValidAwemeId(awemeId)) return null;
 
-    const authorObj = raw.author || raw.authorInfo || {};
-    const secUid = String(authorObj.sec_uid || authorObj.secUid || '').trim();
-    const uid = String(authorObj.uid || authorObj.id || '').trim();
-    const author = String(authorObj.nickname || authorObj.name || '').trim();
-    const uniqueId = String(authorObj.unique_id || authorObj.uniqueId || authorObj.short_id || '').trim();
+    // 同時檢查 raw.author 與 raw.authorInfo，避免 Flight 資料中 author 為空殼 {} 而漏讀 authorInfo
+    const a1 = raw.author && typeof raw.author === 'object' ? raw.author : {};
+    const a2 = raw.authorInfo && typeof raw.authorInfo === 'object' ? raw.authorInfo : {};
+    const secUid = cleanStr(a1.sec_uid) || cleanStr(a1.secUid) || cleanStr(a2.sec_uid) || cleanStr(a2.secUid);
+    const uid = cleanStr(a1.uid) || cleanStr(a1.id) || cleanStr(a2.uid) || cleanStr(a2.id);
+    const author = cleanStr(a1.nickname) || cleanStr(a1.name) || cleanStr(a2.nickname) || cleanStr(a2.name);
+    const uniqueId =
+      cleanStr(a1.unique_id) || cleanStr(a1.uniqueId) || cleanStr(a1.short_id) ||
+      cleanStr(a2.unique_id) || cleanStr(a2.uniqueId) || cleanStr(a2.short_id);
 
     if (secUid || uid) {
       const profile = { secUid, uid, nickname: author, uniqueId };
@@ -773,16 +1262,23 @@
       if (uid && author) cache.authorsByUid.set(uid, profile);
     }
 
-    const createTimeRaw = raw.create_time ?? raw.createTime ?? 0;
+    const createTimeRaw = !isFlightEmpty(raw.create_time)
+      ? raw.create_time
+      : !isFlightEmpty(raw.createTime)
+      ? raw.createTime
+      : 0;
     const createTimeMs = parseDouyinDate(createTimeRaw, '');
-    const desc = String(raw.desc || raw.preview_title || raw.title || '').trim();
+    const desc = cleanStr(raw.desc) || cleanStr(raw.preview_title) || cleanStr(raw.title);
     const mediaType = Number(raw.media_type ?? raw.mediaType ?? 0) || 0;
     const awemeType = Number(raw.aweme_type ?? raw.awemeType ?? 0) || 0;
-    const isSlides = Boolean(raw.is_slides || raw.isSlides);
-    const isAds = Boolean(raw.is_ads || raw.isAds || raw.raw_ad_data || raw.ad_link_type);
-    const isLiveRoom = Boolean(raw.cell_room || raw.cellRoom || raw.room_data || raw.live_room);
+    const isSlides = isTruthyFlag(raw.is_slides) || isTruthyFlag(raw.isSlides);
+    const isAds =
+      isTruthyFlag(raw.is_ads) ||
+      isTruthyFlag(raw.isAds) ||
+      isTruthyFlag(raw.raw_ad_data) ||
+      isTruthyFlag(raw.ad_link_type);
 
-    // 1. 解析圖片與 Live Photo 實況短片
+    // 1. 解析圖片與 Live Photo 實況短片（嚴格分離 url_list 與 download_url_list）
     const rawImages = Array.isArray(raw.images) ? raw.images : Array.isArray(raw.image_infos) ? raw.image_infos : [];
     const images = [];
     const liveVideos = [];
@@ -799,12 +1295,23 @@
         : Array.isArray(imgObj.urlList)
         ? imgObj.urlList
         : [];
-      const candidates = sortImageCandidateUrls([...downloadUrls, ...normalUrls]);
-      if (!candidates.length) return;
+      const cleanSeed = [];
+      const wmSeed = [];
+      for (const u of normalUrls) {
+        if (typeof u !== 'string') continue;
+        if (isWatermarkedImageUrl(u)) wmSeed.push(u);
+        else cleanSeed.push(u);
+      }
+      for (const u of downloadUrls) {
+        if (typeof u === 'string') wmSeed.push(u);
+      }
+      const resolved = resolveImageUrlsForPref(cleanSeed, wmSeed, getImageWatermarkPref());
+      if (!resolved.url) return;
 
       const slideIndex = idx + 1;
       const width = Number(imgObj.width) || 0;
       const height = Number(imgObj.height) || 0;
+      const imgUri = cleanStr(imgObj.uri);
 
       // 檢查 Live Photo 實況短片
       const liveCandidates = [];
@@ -823,7 +1330,7 @@
                 bitRate: Number(b?.bit_rate ?? b?.bitRate) || 0,
                 dataSize: Number(pa.data_size ?? pa.dataSize) || 0,
                 urls: extractUrlListFromAddr(pa),
-                uri: String(pa.uri || '').trim(),
+                uri: cleanStr(pa.uri),
               };
             })
             .sort((a, b) => b.shortSide - a.shortSide || b.bitRate - a.bitRate || b.dataSize - a.dataSize);
@@ -835,14 +1342,14 @@
         const vidPa = imgVid.play_addr || imgVid.playAddr;
         if (vidPa) {
           liveCandidates.push(...extractUrlListFromAddr(vidPa));
-          if (!liveUri && vidPa.uri) liveUri = String(vidPa.uri).trim();
+          if (!liveUri && vidPa.uri) liveUri = cleanStr(vidPa.uri);
         }
       }
       for (const extraLive of [imgObj.video_play_addr, imgObj.videoPlayAddr, imgObj.live_photo, imgObj.livePhoto]) {
         if (!extraLive) continue;
         liveCandidates.push(...extractUrlListFromAddr(extraLive));
         if (!liveUri && typeof extraLive === 'object' && extraLive.uri) {
-          liveUri = String(extraLive.uri).trim();
+          liveUri = cleanStr(extraLive.uri);
         }
       }
       const sortedLiveUrls = sortVideoCandidateUrls(liveCandidates);
@@ -856,11 +1363,15 @@
       const hasLive = sortedLiveUrls.length > 0;
       images.push({
         slideIndex,
-        url: candidates[0],
-        fallbackUrls: candidates,
+        uri: imgUri,
+        url: resolved.url,
+        fallbackUrls: resolved.fallbackUrls,
+        cleanUrls: resolved.cleanUrls,
+        watermarkedUrls: resolved.watermarkedUrls,
+        isWatermarked: resolved.isWatermarked,
         width,
         height,
-        ext: guessImageExtFromUrl(candidates[0]),
+        ext: resolved.ext,
         isLive: hasLive,
       });
 
@@ -877,6 +1388,10 @@
     });
 
     const isNote = mediaType === 2 || mediaType === 42 || awemeType === 68 || isSlides || images.length > 0;
+    const rawHasLiveRoom =
+      awemeType === 101 ||
+      [raw.cell_room, raw.cellRoom, raw.room_data, raw.roomData, raw.live_room, raw.liveRoom].some(isNonEmptyLiveObject);
+    const isLiveRoom = isNote ? false : rawHasLiveRoom;
 
     // 2. 解析影片流（bit_rate[] 主源 + play_addr 次源；不以 download_addr 為主源以免浮水印）
     const videoObj = raw.video && typeof raw.video === 'object' ? raw.video : null;
@@ -946,7 +1461,7 @@
       sortBitRateList(bitRates);
     }
 
-    // 3. 解析封面（origin_cover -> cover -> cover_original_scale -> dynamic_cover）
+    // 3. 解析封面（origin_cover -> cover -> cover_original_scale -> dynamic_cover，優先無浮水印 url_list）
     let cover = null;
     if (videoObj) {
       const coverSources = [
@@ -955,33 +1470,71 @@
         videoObj.cover_original_scale || videoObj.coverOriginalScale,
         videoObj.dynamic_cover || videoObj.dynamicCover,
       ];
-      const coverUrls = [];
+      const coverClean = [];
+      const coverWm = [];
       let coverW = 0;
       let coverH = 0;
       for (const src of coverSources) {
         if (!src) continue;
-        const list = extractUrlListFromAddr(src);
-        if (list.length) {
-          coverUrls.push(...list);
+        const normalList = extractUrlListFromAddr(src, { includeDownload: false });
+        const dlList = typeof src === 'object' && !Array.isArray(src)
+          ? [...(Array.isArray(src.download_url_list) ? src.download_url_list : []), ...(Array.isArray(src.downloadUrlList) ? src.downloadUrlList : [])]
+          : [];
+        if (normalList.length || dlList.length) {
+          for (const u of normalList) {
+            if (isWatermarkedImageUrl(u)) coverWm.push(u);
+            else coverClean.push(u);
+          }
+          for (const u of dlList) coverWm.push(u);
           if (!coverW && src.width) coverW = Number(src.width) || 0;
           if (!coverH && src.height) coverH = Number(src.height) || 0;
         }
       }
-      const sortedCoverUrls = sortImageCandidateUrls(coverUrls);
-      if (sortedCoverUrls.length) {
+      const resolvedCover = resolveImageUrlsForPref(coverClean, coverWm, getImageWatermarkPref());
+      if (resolvedCover.url) {
         cover = {
-          url: sortedCoverUrls[0],
-          fallbackUrls: sortedCoverUrls,
+          url: resolvedCover.url,
+          fallbackUrls: resolvedCover.fallbackUrls,
+          cleanUrls: resolvedCover.cleanUrls,
+          watermarkedUrls: resolvedCover.watermarkedUrls,
+          isWatermarked: resolvedCover.isWatermarked,
           width: coverW,
           height: coverH,
-          ext: guessImageExtFromUrl(sortedCoverUrls[0]),
+          ext: resolvedCover.ext,
         };
+      }
+    }
+    // 同源無損優化：若圖文封面提供與 images[0] 相同 TOS 資源鍵的無浮水印 ~noop 簽名 URL，併入 images[0].cleanUrls
+    if (isNote && images.length > 0 && cover?.cleanUrls?.length) {
+      const img0Key = extractImageResourceKey(images[0].url) || cleanStr(images[0].uri).replace(/^\/+/, '').replace(/^obj\//i, '').toLowerCase();
+      if (img0Key) {
+        const upgradeNoopUrls = cover.cleanUrls.filter(
+          (cu) => !isWatermarkedImageUrl(cu) && isNoopImageUrl(cu) && extractImageResourceKey(cu) === img0Key
+        );
+        if (upgradeNoopUrls.length) {
+          const upgraded = resolveImageUrlsForPref(
+            [...upgradeNoopUrls, ...(images[0].cleanUrls || [])],
+            images[0].watermarkedUrls || [],
+            getImageWatermarkPref()
+          );
+          if (upgraded.url) {
+            images[0].url = upgraded.url;
+            images[0].fallbackUrls = upgraded.fallbackUrls;
+            images[0].cleanUrls = upgraded.cleanUrls;
+            images[0].watermarkedUrls = upgraded.watermarkedUrls;
+            images[0].isWatermarked = upgraded.isWatermarked;
+            images[0].ext = upgraded.ext;
+          }
+        }
       }
     }
     if (!cover && images.length) {
       cover = {
         url: images[0].url,
         fallbackUrls: images[0].fallbackUrls,
+        cleanUrls: images[0].cleanUrls,
+        watermarkedUrls: images[0].watermarkedUrls,
+        isWatermarked: images[0].isWatermarked,
         width: images[0].width,
         height: images[0].height,
         ext: images[0].ext,
@@ -1013,8 +1566,8 @@
       }
       if (cleanAudio.length) {
         audio = {
-          title: String(musicObj.title || '').trim(),
-          author: String(musicObj.author || musicObj.owner_nickname || '').trim(),
+          title: cleanStr(musicObj.title),
+          author: cleanStr(musicObj.author) || cleanStr(musicObj.owner_nickname),
           url: cleanAudio[0],
           fallbackUrls: cleanAudio,
           ext: guessAudioExtFromUrl(cleanAudio[0]),
@@ -1097,9 +1650,14 @@
     if (!existing.desc || (incomingBetter && incoming.desc)) existing.desc = incoming.desc || existing.desc;
     if (!existing.createTimeMs && incoming.createTimeMs) existing.createTimeMs = incoming.createTimeMs;
     if (!existing.playUri && incoming.playUri) existing.playUri = incoming.playUri;
-    if (incoming.isNote) existing.isNote = true;
+    if (incoming.isNote) {
+      existing.isNote = true;
+      existing.isLiveRoom = false;
+    }
     if (incoming.isAds) existing.isAds = true;
-    if (incoming.isLiveRoom) existing.isLiveRoom = true;
+    if (incoming.isLiveRoom && !existing.isNote && !existing.images.length) {
+      existing.isLiveRoom = true;
+    }
 
     // 合併影片檔位（絕不丟失高畫質檔位）
     if (incoming.bitRates?.length) {
@@ -1116,21 +1674,44 @@
       }
     }
 
-    // 合併圖文與 Live Photo
+    // 合併圖文與 Live Photo（分離合併 cleanUrls / watermarkedUrls，防止浮水印連結頂回首選）
+    const mergeSingleImageEntry = (primary, secondary) => {
+      const pClean = Array.isArray(primary.cleanUrls) ? primary.cleanUrls : [];
+      const sClean = Array.isArray(secondary?.cleanUrls) ? secondary.cleanUrls : [];
+      const pWm = Array.isArray(primary.watermarkedUrls) ? primary.watermarkedUrls : [];
+      const sWm = Array.isArray(secondary?.watermarkedUrls) ? secondary.watermarkedUrls : [];
+      const resolved = resolveImageUrlsForPref([...pClean, ...sClean], [...pWm, ...sWm], getImageWatermarkPref());
+      return {
+        ...primary,
+        uri: primary.uri || secondary?.uri || '',
+        url: resolved.url || primary.url,
+        fallbackUrls: resolved.fallbackUrls.length ? resolved.fallbackUrls : primary.fallbackUrls,
+        cleanUrls: resolved.cleanUrls,
+        watermarkedUrls: resolved.watermarkedUrls,
+        isWatermarked: resolved.isWatermarked,
+        ext: resolved.url ? resolved.ext : primary.ext,
+        isLive: Boolean(primary.isLive || secondary?.isLive),
+      };
+    };
+
     if (incoming.images?.length) {
       if (!existing.images.length || incoming.images.length > existing.images.length || incomingBetter) {
-        existing.images = incoming.images;
+        const prevImages = existing.images || [];
+        existing.images = incoming.images.map((incImg, i) => {
+          const prevImg = prevImages[i];
+          if (prevImg && (!prevImg.uri || !incImg.uri || prevImg.uri === incImg.uri)) {
+            return mergeSingleImageEntry(incImg, prevImg);
+          }
+          return incImg;
+        });
       } else {
-        // 補齊單張的備援 URL 與 Live 標記
         for (let i = 0; i < existing.images.length && i < incoming.images.length; i++) {
-          existing.images[i].fallbackUrls = sortImageCandidateUrls([
-            ...existing.images[i].fallbackUrls,
-            ...incoming.images[i].fallbackUrls,
-          ]);
-          existing.images[i].url = existing.images[i].fallbackUrls[0] || existing.images[i].url;
-          if (incoming.images[i].isLive) existing.images[i].isLive = true;
+          existing.images[i] = mergeSingleImageEntry(existing.images[i], incoming.images[i]);
         }
       }
+    }
+    if (existing.isNote || existing.images.length > 0) {
+      existing.isLiveRoom = false;
     }
     if (incoming.liveVideos?.length) {
       if (!existing.liveVideos.length || incoming.liveVideos.length > existing.liveVideos.length || incomingBetter) {
@@ -1216,10 +1797,10 @@
 
   const ingestUserProfileObj = (userObj) => {
     if (!userObj || typeof userObj !== 'object') return;
-    const secUid = String(userObj.sec_uid || userObj.secUid || '').trim();
-    const uid = String(userObj.uid || '').trim();
-    const nickname = String(userObj.nickname || '').trim();
-    const uniqueId = String(userObj.unique_id || userObj.short_id || '').trim();
+    const secUid = cleanStr(userObj.sec_uid) || cleanStr(userObj.secUid);
+    const uid = cleanStr(userObj.uid);
+    const nickname = cleanStr(userObj.nickname);
+    const uniqueId = cleanStr(userObj.unique_id) || cleanStr(userObj.short_id);
     if (!nickname) return;
     const profile = { secUid, uid, nickname, uniqueId };
     if (secUid) cache.authorsBySecUid.set(secUid, profile);
@@ -1597,15 +2178,6 @@
   // ====== 焦點容器、DOM 防坑解析、直播／廣告判別與嚴格 idOK 校驗 ======
   let hoveredProfileCard = null; // { awemeId, kind, url, author, secUid }
 
-  const isElementVisible = (el) => {
-    if (!el || !(el instanceof Element)) return false;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return false;
-    const st = getComputedStyle(el);
-    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
-    return true;
-  };
-
   const getVisibleModalContainer = () => {
     const modals = document.querySelectorAll('[data-e2e="modal-video-container"]');
     for (const m of modals) {
@@ -1674,7 +2246,20 @@
     return Boolean(document.querySelector('[data-e2e="user-detail"]'));
   };
 
-  // 焦點 aweme_id 解析優先序（對齊 Handoff Section 5）
+  const resolveNoteDetailContainer = () => {
+    const main = document.querySelector('main[data-e2e="note-detail"]');
+    if (main && isElementVisible(main)) return main;
+    for (const sel of ['[data-e2e="player-container"]', '.focusPanel']) {
+      const els = document.querySelectorAll(sel);
+      for (const el of els) {
+        if (el.closest?.('.noteSideBarContainer')) continue;
+        if (isElementVisible(el)) return el;
+      }
+    }
+    return null;
+  };
+
+  // 焦點 aweme_id 解析優先序（對齊 Handoff Section 5；修正 /note/ 詳情頁勿誤抓右側推薦欄 #sliderVideo）
   const resolveFocusIdentity = () => {
     const active = getActiveFocusContainer();
     const sp = new URLSearchParams(location.search || '');
@@ -1683,6 +2268,29 @@
     const pathId = pathMatch ? pathMatch[2] : '';
     const queryId = [sp.get('modal_id'), sp.get('aweme_id')].find((v) => isValidAwemeId(v)) || '';
     const profilePage = isAuthorProfilePage();
+
+    if (!active.inModal && (pathKind === 'note' || pathKind === 'slides')) {
+      const noteDetailContainer = resolveNoteDetailContainer();
+      const activeIsSidebarOrNonCarousel = Boolean(
+        !active.el ||
+        active.el.closest?.('.noteSideBarContainer') ||
+        !active.el.querySelector?.('.focusPanel, .dySwiperSlide, [data-e2e="player-container"]')
+      );
+      if (noteDetailContainer && activeIsSidebarOrNonCarousel) {
+        if (pathId) {
+          return {
+            awemeId: pathId,
+            source: 'note_detail_path',
+            inModal: false,
+            isDetailPage: true,
+            isProfileGridIdle: false,
+            urlKindHint: pathKind,
+            container: noteDetailContainer,
+          };
+        }
+        active.el = noteDetailContainer;
+      }
+    }
 
     // 1. 可見 [data-e2e="feed-active-video"][data-e2e-vid]（彈窗優先）
     if (active.el) {
@@ -1782,8 +2390,6 @@
   };
 
   // 安全尋找 active 容器內的主播放器 <video>（排除直播小窗與預建播放器）
-  const EXCLUDED_VIDEO_ANCESTOR_SEL = '.LivePlayer_Preview, #slider-card[data-e2e="feed-live"], body > .__pre_create_player__';
-
   const findActiveMainVideoEl = (container) => {
     const scope = container || document;
     const candidates = scope.querySelectorAll('xg-video-container video, .xgplayer video, video');
@@ -1807,19 +2413,26 @@
   };
 
   // 真直播 vs 直播小窗 vs 廣告判別
-  const detectActiveLiveOrAd = (container, videoEl, record) => {
-    let isLive = Boolean(record?.isLiveRoom);
+  const detectActiveLiveOrAd = (container, videoEl, record, focus = null) => {
+    const isNotePageOrRecord = Boolean(
+      record?.isNote ||
+      record?.images?.length > 0 ||
+      focus?.urlKindHint === 'note' ||
+      focus?.urlKindHint === 'slides' ||
+      (!focus?.inModal && /^\/(?:note|slides)\//i.test(location.pathname))
+    );
+    let isLive = isNotePageOrRecord ? false : Boolean(record?.isLiveRoom);
     let isAd = Boolean(record?.isAds);
 
-    if (!isLive && videoEl) {
+    if (!isNotePageOrRecord && !isLive && videoEl) {
       if (videoEl.duration === Infinity) isLive = true;
       const srcStr = videoEl.currentSrc || videoEl.src || videoEl.querySelector('source[src]')?.src || '';
       if (srcStr && isLiveStreamUrl(srcStr)) isLive = true;
     }
 
-    if (container && container instanceof Element) {
+    if (container && container.nodeType === 1) {
       // 真直播：active 容器內 .time-live-tag 可見（正常影片為 0×0 隱藏）
-      if (!isLive) {
+      if (!isNotePageOrRecord && !isLive) {
         const liveTags = container.querySelectorAll('.time-live-tag');
         for (const tag of liveTags) {
           if (tag.closest(EXCLUDED_VIDEO_ANCESTOR_SEL)) continue;
@@ -1830,7 +2443,7 @@
         }
       }
       // 可見 [data-e2e] 含獨立詞 live（排除 live-avatar 與 .LivePlayer_Preview）
-      if (!isLive) {
+      if (!isNotePageOrRecord && !isLive) {
         const e2eEls = container.querySelectorAll('[data-e2e]');
         for (const el of e2eEls) {
           if (el.closest(EXCLUDED_VIDEO_ANCESTOR_SEL)) continue;
@@ -1973,12 +2586,18 @@
         }
       }
 
-      // 5. 圖文頁 (/note/ 或 /slides/) DOM 原圖兜底（僅當 scope 含多圖輪播/圖文圖片時）
+      // 5. 圖文頁 (/note/ 或 /slides/) DOM 原圖兜底（限定左側輪播容器，排除右側欄與模糊背景圖）
       if (focus.urlKindHint === 'note' || focus.urlKindHint === 'slides' || scope.querySelector('.focusPanel, [class*="imageSlider"], [class*="note-slider"]')) {
+        const slideRoot =
+          scope.querySelector('[data-e2e="player-container"], .focusPanel, [class*="imageSlider"], [class*="note-slider"]') || scope;
+        const slideRootInSidebar = Boolean(slideRoot.closest?.('.noteSideBarContainer'));
         const seenUrls = new Set();
-        const imgs = scope.querySelectorAll('img[src]');
+        const seenKeys = new Set();
+        const imgs = slideRoot.querySelectorAll('img[src]');
         for (const img of imgs) {
           if (img.closest(`a[data-e2e="video-avatar"], [data-e2e="video-avatar"], ${EXCLUDED_VIDEO_ANCESTOR_SEL}, #${PANEL_ROOT_ID}`)) continue;
+          if (!slideRootInSidebar && img.closest('.noteSideBarContainer')) continue;
+          if (isBlurredBgImg(img)) continue;
           const rawSrc = img.currentSrc || img.src || '';
           const norm = normalizeSignedUrl(rawSrc);
           if (!norm || seenUrls.has(norm) || isExcludedResourceUrl(norm)) continue;
@@ -1988,11 +2607,19 @@
           // 過濾小圖示與頭像
           if ((nw > 0 && nw < 200 && nh < 200) || (r.width > 0 && r.width < 120 && r.height < 120)) continue;
           if (!isDouyinImageCdnUrl(norm)) continue;
+          const resKey = extractImageResourceKey(norm);
+          if (resKey && seenKeys.has(resKey)) continue;
           seenUrls.add(norm);
+          if (resKey) seenKeys.add(resKey);
+          const isWm = isWatermarkedImageUrl(norm);
           out.domImages.push({
             slideIndex: out.domImages.length + 1,
+            uri: '',
             url: norm,
             fallbackUrls: [norm],
+            cleanUrls: isWm ? [] : [norm],
+            watermarkedUrls: isWm ? [norm] : [],
+            isWatermarked: isWm,
             width: nw,
             height: nh,
             ext: guessImageExtFromUrl(norm),
@@ -2027,7 +2654,7 @@
 
     const domFb = scrapeActiveDomFallback(focus);
     const videoEl = focus.container ? findActiveMainVideoEl(focus.container) : null;
-    const { isLive, isAd } = detectActiveLiveOrAd(focus.container, videoEl, record);
+    const { isLive, isAd } = detectActiveLiveOrAd(focus.container, videoEl, record, focus);
 
     const secUid =
       record?.secUid ||
@@ -2051,9 +2678,24 @@
       (!record && domFb.domImages.length > 0)
     );
 
-    const images = record?.images?.length ? record.images : isNote ? domFb.domImages : [];
+    const imagePref = getImageWatermarkPref();
+    const rawImageList = record?.images?.length ? record.images : isNote ? domFb.domImages : [];
+    const images = rawImageList.map((img) => resolveImageEntryForPref(img, imagePref)).filter(Boolean);
     const liveVideos = record?.liveVideos?.length ? record.liveVideos : [];
-    const cover = record?.cover || (images.length ? { url: images[0].url, fallbackUrls: images[0].fallbackUrls, width: images[0].width, height: images[0].height, ext: images[0].ext } : null);
+    const cover = record?.cover
+      ? resolveImageEntryForPref(record.cover, imagePref)
+      : images.length
+      ? {
+          url: images[0].url,
+          fallbackUrls: images[0].fallbackUrls,
+          cleanUrls: images[0].cleanUrls,
+          watermarkedUrls: images[0].watermarkedUrls,
+          isWatermarked: images[0].isWatermarked,
+          width: images[0].width,
+          height: images[0].height,
+          ext: images[0].ext,
+        }
+      : null;
     const audio = record?.audio || null;
 
     const qualityPref = getVideoQualityPref();
@@ -3592,7 +4234,7 @@
     lines.push(`發布日期: ${bundle.createTimeMs ? `${fmtDateCompact(bundle.createTimeMs)} (${fmtTime(bundle.createTimeMs)})` : '(未知)'}`);
     if (bundle.desc) lines.push(`作品文案: ${bundle.desc.slice(0, 140)}`);
     lines.push(`作品型態: ${bundle.isLive ? '直播' : bundle.isAd ? '廣告' : bundle.isNote ? '圖文/Slides' : '影片'} | 完整度評分: ${bundle.record?.score || 0}`);
-    lines.push(`畫質偏好: ${bundle.qualityPref} | 實況圖模式: ${getLiveSaveMode()} | 快取總數: ${bundle.totalCached}`);
+    lines.push(`畫質偏好: ${bundle.qualityPref} | 圖文策略: ${getImageWatermarkPref()} | 實況圖模式: ${getLiveSaveMode()} | 快取總數: ${bundle.totalCached}`);
     lines.push(`已下載過: ${dlRec ? `是 (${dlRec.kind}×${dlRec.count} @ ${fmtTime(dlRec.at)})` : '否'}`);
     lines.push('');
 
@@ -3613,7 +4255,18 @@
     if (bundle.images.length) {
       lines.push(`[圖文原圖 (${bundle.images.length} 張)]`);
       bundle.images.forEach((img, i) => {
-        lines.push(`  P${img.slideIndex || i + 1}: ${img.width || '?'}x${img.height || '?'}${img.isLive ? ' [含Live實況]' : ''} (${img.fallbackUrls.length}備援)`);
+        const wmTag = img.isWatermarked ? '[含浮水印]' : '[無浮水印]';
+        const cleanCnt = Array.isArray(img.cleanUrls) ? img.cleanUrls.length : 0;
+        const wmCnt = Array.isArray(img.watermarkedUrls) ? img.watermarkedUrls.length : 0;
+        const tplMatch = (() => {
+          try {
+            const p = new URL(img.url).pathname;
+            const ti = p.indexOf('~');
+            return ti >= 0 ? ` | 模板=${p.slice(ti)}` : '';
+          } catch { return ''; }
+        })();
+        const wmNote = wmCnt > 0 ? ` / 浮水印備援:${wmCnt}` : '';
+        lines.push(`  P${img.slideIndex || i + 1}: ${img.width || '?'}x${img.height || '?'} ${wmTag}${img.isLive ? ' [含Live實況]' : ''} (無浮水印:${cleanCnt}${wmNote} / 總備援:${img.fallbackUrls.length})${tplMatch}`);
         lines.push(`      ${img.url}`);
       });
       lines.push('');
@@ -4262,12 +4915,13 @@
   const resetAllPanelSettings = () => {
     resetButtonLayout();
     setVideoQualityPref('h264');
+    setImageWatermarkPref('clean');
     setLiveSaveMode('separate');
     setVideoAutoCollapseMs(DEFAULT_VIDEO_AUTO_COLLAPSE_MS);
     stopVideoAutoCollapseTimer();
     updateUi();
     if (ui.settingsOpen) renderSettingsDrawer();
-    showToast('✓ 已還原全部預設設定（H.264 優先・實況圖分離・停用自動收合・預設按鈕佈局）');
+    showToast('✓ 已還原全部預設設定（H.264 優先・圖文無浮水印・實況圖分離・停用自動收合・預設按鈕佈局）');
   };
 
   const setSettingsOpen = (open) => {
@@ -4326,6 +4980,29 @@
       )
     );
     drawer.appendChild(qualSec);
+
+    // 1.5 圖文浮水印策略
+    const imgWmSec = makeEl('div', {
+      display: 'flex', flexDirection: 'column', gap: '4px',
+      paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.12)',
+    });
+    imgWmSec.appendChild(makeEl('div', { fontWeight: '700', color: '#7ef29d' }, '🖼️ 圖文浮水印策略'));
+    imgWmSec.appendChild(
+      renderChipRow(
+        [
+          { value: 'clean', label: '無浮水印優先(預設)', title: '強制鎖定 url_list 無浮水印原圖，含浮水印／download_url_list 僅作最終備援' },
+          { value: 'allow_watermarked', label: '允許含浮水印', title: '超長圖被限縮時可手動改為比對下載含浮水印高解析度版本（無浮水印 ~noop 仍最優先）' },
+        ],
+        getImageWatermarkPref(),
+        (val) => {
+          setImageWatermarkPref(val);
+          updateUi();
+          renderSettingsDrawer();
+          showToast(`✓ 已切換圖文浮水印策略：${val === 'allow_watermarked' ? '允許含浮水印（供超長圖比對）' : '無浮水印優先（預設）'}`);
+        }
+      )
+    );
+    drawer.appendChild(imgWmSec);
 
     // 2. Live 實況圖儲存模式
     const liveSec = makeEl('div', {
@@ -4727,6 +5404,7 @@
       DOWNLOADED_STORE_KEY,
       BTN_LAYOUT_STORE_KEY,
       VIDEO_QUALITY_PREF_KEY,
+      IMAGE_WATERMARK_PREF_KEY,
       LIVE_SAVE_MODE_KEY,
       AUTO_HIGHEST_QUALITY_KEY,
       UNLOCK_RC_KEY,
@@ -4737,6 +5415,7 @@
         GM_addValueChangeListener(k, (name, _oldVal, _newVal, remote) => {
           if (!remote) return;
           if (name === BTN_LAYOUT_STORE_KEY) reloadButtonLayoutFromStore();
+          if (name === UNLOCK_RC_KEY) unlockRightClickEnabled = getUnlockRightClick();
           scheduleUiUpdate(60);
           if (ui.settingsOpen) renderSettingsDrawer();
         });
@@ -4809,6 +5488,7 @@
 
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
+        unlockRightClickEnabled = getUnlockRightClick();
         reloadButtonLayoutFromStore();
         scanSsrPassive();
         updateUi();
